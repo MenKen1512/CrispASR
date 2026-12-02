@@ -818,6 +818,8 @@ static bool whisper_params_parse_arg_streaming_tts2(int argc, char** argv, int& 
         params.dry_run_resolve = true;
     } else if (arg == "--dry-run-ignore-cache") {
         params.dry_run_ignore_cache = true;
+    } else if (arg == "--server-control-stdin") {
+        params.server_control_stdin = true;
     } else if (arg == "--server") {
         params.server = true;
     } else if (arg == "--host") {
@@ -1431,6 +1433,7 @@ static void whisper_print_usage(int /*argc*/, char** argv, const whisper_params&
     fprintf(out, "  --server                          [%-7s] run as HTTP server (persistent model, POST /inference)\n",
             params.server ? "true" : "false");
     fprintf(out, "  --host HOST                       [%-7s] server bind address\n", params.server_host.c_str());
+    fprintf(out, "  --server-control-stdin              private Windows owner pipe (HTTP loopback server only)\n");
     fprintf(out, "  --port PORT                       [%-7d] server port\n", params.server_port);
     fprintf(out,
             "  --server-workers N                [%-7d] server: N>1 loads N model instances so pure-ASR "

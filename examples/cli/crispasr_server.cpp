@@ -76,6 +76,7 @@
 #include "crispasr_aac_writer.h"  // AAC-LC (ADTS) output via in-tree glint encoder
 #include "crispasr_opus_writer.h" // Ogg Opus output via in-tree glint encoder
 #include "../server/httplib.h"
+#include "crispasr_owner_drain.h"
 #include "../json.hpp"
 
 #include <algorithm> // std::any_of — reaches us transitively today, which is
@@ -1265,6 +1266,15 @@ static void crispasr_install_fatal_signal_handlers() {
 int crispasr_run_server(whisper_params& params, const std::string& host, int port) {
     using namespace httplib;
 
+    Server svr;
+    CrispasrOwnerDrain owner;
+    if (params.server_control_stdin &&
+        (host != "127.0.0.1" || params.server_ws_port >= 0 || params.wyoming_port > 0 ||
+         !owner.configure(std::getenv("CRISPASR_CONTROL_GENERATION")))) {
+        fprintf(stderr, "crispasr-server: invalid private control pipe or incompatible listener\n");
+        return 2;
+    }
+
     crispasr_install_fatal_signal_handlers();
 
     // Consent-record sink. --consent-log already set this during arg parsing;
@@ -1536,8 +1546,6 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
     crispasr_load_truecase(params.truecase_model, params.no_prints, params.cache_dir, tc_ctx, tc_crf_ctx, tc_lstm_ctx,
                            "crispasr-server");
 
-    Server svr;
-
     // Security: bound the request body so an unbounded multipart upload cannot
     // buffer gigabytes into RAM (OOM DoS) before auth/routing even run — the
     // body is read (and, for multipart, fully accumulated) BEFORE the route
@@ -1553,7 +1561,12 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
     // routing() calls it before read_content). When --cors-origin is set this
     // handler attaches CORS headers + answers OPTIONS.
     const std::string cors_origin = params.server_cors_origin;
-    svr.set_pre_routing_handler([cors_origin](const Request& req, Response& res) {
+    svr.set_pre_routing_handler([cors_origin, &owner](const Request& req, Response& res) {
+        if (owner.draining()) {
+            res.status = 503;
+            res.set_header("Connection", "close");
+            return Server::HandlerResponse::Handled;
+        }
         if (!cors_origin.empty()) {
             res.set_header("Access-Control-Allow-Origin", cors_origin);
             res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS, DELETE");
@@ -1605,7 +1618,7 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
     // -----------------------------------------------------------------------
     enum class SepArch { NONE, HTDEMUCS, MEL_BAND_ROFORMER, MINI_BS_ROFORMER, SCNET };
     struct SepCtx {
-        SepArch arch = SepArch::NONE;
+        SepArch arch{}; // NONE (zero); valid in a local class on MSVC.
         htdemucs_context* htd_ctx = nullptr;
         mel_band_roformer_context* mbr_ctx = nullptr;
         mini_bs_roformer_context* mini_bsr_ctx = nullptr;
@@ -3131,13 +3144,18 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
             // Worker thread: synthesize all sentences, enqueueing chunks as
             // they are produced. Captures by value the bits it needs so it
             // outlives the handler scope (the provider keeps `sq` alive).
-            std::thread worker([&backend, &model_mutex, sentences, rp, apply_spoken_disclaimer, silence_s16,
+            auto producer = std::make_shared<CrispasrResponseProducer>([sq] {
+                std::lock_guard<std::mutex> lk(sq->m);
+                sq->cancelled = true;
+                sq->cv.notify_all();
+            });
+            producer->worker = std::thread([&backend, &model_mutex, sentences, rp, apply_spoken_disclaimer, silence_s16,
                                 true_streaming, push_pcm, enqueue, sq, t0]() {
                 auto is_cancelled = [&] {
                     std::lock_guard<std::mutex> lk(sq->m);
                     return sq->cancelled;
                 };
-                // The worker is detached: any exception escaping this lambda would
+                // An exception escaping this worker would
                 // call std::terminate and kill the whole server (and leave `done`
                 // unset → a hung request). Catch everything, mark the stream
                 // failed+done, and let the provider end it cleanly. (model_mutex is
@@ -3197,7 +3215,6 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
                 const double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 fprintf(stderr, "crispasr-server: streaming synthesis finished in %.2fs\n", el);
             });
-            worker.detach();
 
             res.set_chunked_content_provider("audio/pcm", [sq](size_t /*offset*/, httplib::DataSink& sink) -> bool {
                 std::unique_lock<std::mutex> lk(sq->m);
@@ -3219,7 +3236,7 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
                     return false;
                 }
                 return true;
-            });
+            }, [producer](bool) { /* response lifetime owns the join */ });
             return;
         }
 
@@ -4111,7 +4128,14 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
     }
     fprintf(stderr, "\n");
 
-    svr.listen(host, port);
+    if (params.server_control_stdin) {
+        if (svr.bind_to_port(host, port)) {
+            owner.watch(svr);
+            svr.listen_after_bind();
+        }
+    } else {
+        svr.listen(host, port);
+    }
 
     if (wyoming_started)
         wyoming_stop();
@@ -4135,5 +4159,7 @@ int crispasr_run_server(whisper_params& params, const std::string& host, int por
         sep_ctx.reset();
     }
 
-    return 0;
+    // Destruction of the request pool and joined producers precedes backend RAII
+    // cleanup. The parent observes the process exit only after those destructors.
+    return params.server_control_stdin && !owner.draining() ? 1 : 0;
 }

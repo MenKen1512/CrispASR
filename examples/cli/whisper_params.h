@@ -351,6 +351,7 @@ struct whisper_params {
     bool stream_continuous = false;
     bool stream_monitor = false;
     bool server = false;
+    bool server_control_stdin = false;
     std::string server_host = "127.0.0.1";
     int32_t server_port = 8080;
     std::string server_api_keys;

@@ -12,6 +12,8 @@ acceptance) is in [the handoff, "Open tasks"](docs/maintenance-handoff.md#open-t
 
 ## NOW — open lanes, fully scoped (2026-11-03)
 
+- Codex, base `19d86f9b`. Implement opt-in owner-pipe drain for the Windows HTTP server. Qualify request admission, producer lifetime and clean exit with a model-free native fixture. CUDA acceptance requires an independently idle test device.
+
 ### Main CI repair — claimed by Codex (2026-11-06)
 
 - Source: `de3ff9cbc6ac0429f057b6598020cf75dde338d8`. Fix clang-format violations and the Breeze session control test harness missing the token-budget helper. Accept when the focused test and formatting check pass; verify hosted CI on the fix.
