@@ -478,7 +478,7 @@ For Qwen3-TTS Base variant: when `voice` is a bare name (no path
 separator, no extension), the backend looks for `<voice-dir>/<name>.wav`
 + `<voice-dir>/<name>.txt`, falling back to `<voice-dir>/<name>.gguf`.
 The `.txt` companion is auto-loaded as `tts_ref_text` if the request
-doesn't carry one. Path traversal in the name (`..`, `/`, `\\`, NUL) is
+doesn't carry one. Path traversal in the name (`..`, `/`, `\`, NUL) is
 rejected before the filesystem is touched.
 
 Other backends (kokoro, vibevoice, orpheus) interpret `voice` according
@@ -986,3 +986,22 @@ block, or pass the equivalent flag through the variable that *is* forwarded:
 The service is configured to avoid serving as root by default:
 - `user: "${CRISPASR_UID:-1000}:${CRISPASR_GID:-1000}"`
 - `security_opt: ["no-new-privileges:true"]`
+
+## Cooperative Windows HTTP server exit
+
+An owning application can start a loopback HTTP server with
+`--server-control-stdin`, an inherited anonymous stdin pipe, and a fresh
+32-character lowercase hexadecimal value in `CRISPASR_CONTROL_GENERATION`.
+This mode requires the HTTP listener on `127.0.0.1` with the auxiliary
+Wyoming and WebSocket listeners disabled.
+
+The parent retains the original child process handle and the private write end
+of the pipe. It writes one ASCII frame `DRAIN/1 <decimal-child-pid> <generation>\n`
+with an LF terminator. The child closes the listener, rejects subsequent requests,
+and lets admitted requests and streaming producers finish before releasing the
+model contexts. The parent waits on the original child and verifies exit code 0.
+GPU applications can also verify the departure of that PID on the selected
+physical device. After a timeout, continue observing the same child.
+
+A mismatched frame or EOF disables the channel and leaves the server running.
+Only children created with this option can receive the frame.
